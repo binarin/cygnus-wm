@@ -11,7 +11,7 @@
 
     # river main, built by overriding pkgs.river (nix/river.nix). The lock
     # pins the commit; bump it on purpose with `nix flake update river-src`.
-    river-src.url = "git+https://codeberg.org/river/river?ref=main";
+    river-src.url = "git+https://github.com/riverwm/river?ref=main";
     river-src.flake = false;
 
     # wayflan for checks.default only; the dev shell uses the local checkout
