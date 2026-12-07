@@ -53,11 +53,47 @@
         "type": "github"
       }
     },
+    "river-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796640389,
+        "narHash": "sha256-K09DmHhqxHp9BKqAwy2Rse6SmAcGBZU1P30QDdHC0yY=",
+        "ref": "main",
+        "rev": "dba7e0ef05adc84195fb0e7a5ba1b8af876ed447",
+        "revCount": 1817,
+        "type": "git",
+        "url": "https://codeberg.org/river/river"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "https://codeberg.org/river/river"
+      }
+    },
     "root": {
       "inputs": {
         "flake-parts": "flake-parts",
         "import-tree": "import-tree",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "river-src": "river-src",
+        "wayflan-src": "wayflan-src"
+      }
+    },
+    "wayflan-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796255403,
+        "narHash": "sha256-gK/0/gjGzeHKeiTNm9T4mcaUIVrJu4maPCpK91q0lOk=",
+        "ref": "master",
+        "rev": "3ce7388473e4809432f3ae5b30e05f5caa1d50ea",
+        "revCount": 96,
+        "type": "git",
+        "url": "https://forgejo.lynx-lizard.ts.net/binarin/wayflan"
+      },
+      "original": {
+        "ref": "master",
+        "type": "git",
+        "url": "https://forgejo.lynx-lizard.ts.net/binarin/wayflan"
       }
     }
   },
