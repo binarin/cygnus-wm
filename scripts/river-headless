@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Smoke test for machines without a Wayland session or GPU: run river
+# headless with the pixman renderer and the window manager as its init
+# (scripts/nested-river --wm), press Alt-t with wtype and pass if the window
+# manager logs a new window with app_id "foot". Exit 1 on failure, after
+# printing river's log; river, the window manager and foot are killed
+# either way.
+#
+# Run it from the repository's dev shell, which provides river, sbcl, foot
+# and wtype.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+
+for tool in river sbcl foot wtype; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "$0: $tool is not in PATH; run this from the dev shell" >&2
+    exit 1
+  fi
+done
+
+work=$(mktemp -d)
+log=$work/river.log
+river_pid=
+
+cleanup() {
+  if [[ -n $river_pid ]]; then
+    # river runs in its own session and process group, with the window
+    # manager and foot.
+    kill -TERM -- "-$river_pid" 2>/dev/null || true
+    for _ in $(seq 50); do
+      kill -0 -- "-$river_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL -- "-$river_pid" 2>/dev/null || true
+    wait "$river_pid" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "river-headless: FAIL: $*" >&2
+  echo "--- river log ---" >&2
+  cat "$log" >&2
+  exit 1
+}
+
+# Wait up to $2 seconds for a line matching the fixed string $1 in the log.
+wait_for_log() {
+  local deadline=$((SECONDS + $2))
+  until grep -qF -- "$1" "$log"; do
+    kill -0 "$river_pid" 2>/dev/null || fail "river exited while waiting for: $1"
+    ((SECONDS < deadline)) || fail "no '$1' within $2 s"
+    sleep 0.2
+  done
+}
+
+# A private runtime directory keeps river's socket and the display file away
+# from any real session.
+export XDG_RUNTIME_DIR=$work/runtime
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
+
+setsid "$here/nested-river" --wm >"$log" 2>&1 </dev/null &
+river_pid=$!
+
+# Loading cygnus-wm may compile it first.
+wait_for_log "cygnus-wm: Alt-t starts foot" 180
+display=$(sed -n 's/^cygnus-wm: managing windows on //p' "$log" | head -n 1)
+[[ -n $display ]] || fail "the window manager logged no display name"
+
+# The binding is enabled once the manage sequence that logged it finishes.
+sleep 0.5
+WAYLAND_DISPLAY=$display wtype -M alt t -m alt ||
+  fail "wtype failed"
+
+wait_for_log 'cygnus-wm: managing a new window with app_id "foot"' 30
+echo "river-headless: PASS: Alt-t started foot and cygnus-wm managed its window"

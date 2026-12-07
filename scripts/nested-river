@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Run river (main, from the dev shell) nested in the current Wayland session.
+#
+# Without --wm, river's init writes the nested WAYLAND_DISPLAY to
+# $XDG_RUNTIME_DIR/cygnus-wm/display, where (cygnus-wm:start) reads it; start
+# the window manager from the REPL. The file is removed when river exits.
+#
+# With --wm, river's init runs the window manager instead:
+# sbcl ... --eval '(cygnus-wm:main)'.
+#
+# Run it from the repository's dev shell (direnv or `nix develop`), which
+# provides river and sbcl and points ASDF at this checkout.
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 [--wm]"
+}
+
+wm=
+case "${1-}" in
+  "") ;;
+  --wm) wm=1 ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
+
+for tool in river sbcl; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "$0: $tool is not in PATH; run this from the dev shell" >&2
+    exit 1
+  fi
+done
+
+if [[ -n $wm ]]; then
+  exec river -c "exec sbcl --noinform --non-interactive \
+--eval '(require :asdf)' --eval '(asdf:load-system \"cygnus-wm\")' \
+--eval '(cygnus-wm:main)'"
+fi
+
+display_file=$XDG_RUNTIME_DIR/cygnus-wm/display
+trap 'rm -f "$display_file"' EXIT
+river -c 'mkdir -p "$XDG_RUNTIME_DIR/cygnus-wm" &&
+printf "%s\n" "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/cygnus-wm/display"'

@@ -11,6 +11,19 @@ Lisp dependencies come from Nix only (`sbcl.withPackages` in
 Nix-provided systems, and the dev shell adds the checkout to
 `CL_SOURCE_REGISTRY` so ASDF finds `cygnus-wm.asd`.
 
+The Wayland client library, [wayflan](https://git.sr.ht/~shunter/wayflan),
+is loaded from a local checkout, by default `~/personal-workspace/wayflan`
+(a clone of the fork https://forgejo.lynx-lizard.ts.net/binarin/wayflan).
+To use another one, put `export CYGNUS_WM_WAYFLAN=/path/to/wayflan` in the
+gitignored `.envrc.local`. `nix flake check` uses the `wayflan-src` flake
+input instead.
+
+The dev shell also provides river built from upstream main (the
+`river-src` flake input), `foot` and `wtype`, and sets
+`CYGNUS_WM_RIVER_PROTOCOLS` to river's protocol XML directory, from which
+cygnus-wm generates its protocol bindings at compile time. After bumping
+`river-src`, recompile with `(asdf:load-system "cygnus-wm" :force t)`.
+
 1. Run `direnv allow` once in the repository root. With direnv.el, Emacs
    buffers in the project then get the dev shell's environment.
 2. From a buffer in the project, run `M-x sly`. It starts the project's
@@ -31,6 +44,43 @@ nix develop -c sbcl --non-interactive --eval '(require :asdf)' \
 ```
 
 `nix flake check` loads the system and runs the FiveAM suite headlessly.
+
+## Running the window manager in a nested river
+
+From a terminal in the project's dev shell, inside your Wayland session:
+
+```sh
+scripts/nested-river
+```
+
+This opens river in a window. Its init writes the nested
+`WAYLAND_DISPLAY` to `$XDG_RUNTIME_DIR/cygnus-wm/display`. Then, at the
+Sly REPL:
+
+```lisp
+(asdf:load-system "cygnus-wm")
+(cygnus-wm:start)   ; reads the display file; or (cygnus-wm:start :display "wayland-1")
+```
+
+The event loop runs in a background thread and logs to the REPL. Alt-t in
+the nested river opens `foot`; each new window fills the output and gets
+the keyboard focus. Redefined functions, such as `cygnus-wm::manage`, take
+effect on the next event. An error in an event handler is logged with a
+backtrace; set `cygnus-wm:*debug-on-error*` to `t` to get the debugger in
+the event loop thread instead (its `skip-handler` restart continues).
+
+```lisp
+(cygnus-wm:stop)    ; detaches cleanly; river keeps running
+(cygnus-wm:start)   ; binds again and takes over the existing windows
+```
+
+`scripts/nested-river --wm` runs the window manager as river's init
+instead, through `(cygnus-wm:main)`, which connects to `WAYLAND_DISPLAY`.
+
+Without a Wayland session or GPU, `scripts/river-headless` is a smoke
+test: it runs river headless with the pixman renderer and the window
+manager as init, presses Alt-t with `wtype`, and passes if a `foot`
+window was managed.
 
 ## License
 

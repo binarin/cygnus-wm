@@ -2,10 +2,13 @@
   :description "A window manager for the river compositor."
   :author "Alexey Lebedeff"
   :license "MIT"
+  :depends-on ("wayflan-client")
   :serial t
   :pathname "src/"
   :components ((:file "package")
-               (:file "main"))
+               (:file "protocols")
+               (:file "main")
+               (:file "wm"))
   :in-order-to ((test-op (test-op "cygnus-wm/tests"))))
 
 (defsystem "cygnus-wm/tests"
