@@ -1,9 +1,17 @@
 (in-package #:cygnus-wm)
 
 ;;; A minimal window manager speaking river-window-management-v1: each new
-;;; window gets the output's size, is placed at the output's origin on top
-;;; of the others, and the newest window has keyboard focus. Alt-t starts a
+;;; window fills the output minus *GAP* on every edge, is placed on top of
+;;; the others, and the newest window has keyboard focus. Alt-t starts a
 ;;; terminal.
+;;;
+;;; The look: a river shell surface below all windows paints each output
+;;; in *BACKGROUND-COLOR*, and a decoration above each window paints its
+;;; corner masks and, on the focused window, the focus ring (see
+;;; DECORATION-PIXELS). river can only clip windows to integer rectangles,
+;;; so the rounded corners are faked by masks in the background colour;
+;;; that is right only over a plain background with windows that do not
+;;; overlap.
 ;;;
 ;;; The event loop runs in its own thread. Event hooks are closures that
 ;;; call the named functions below, so redefining one at the REPL takes
@@ -27,11 +35,36 @@ keywords: Alt.")
 (defparameter *terminal-command* '("foot")
   "The command the terminal binding runs.")
 
+;;; Look. Colours are strings "#rrggbb" or lists (red green blue) of
+;;; integers from 0 to 255. After a change at the REPL, call REDECORATE.
+
+(defparameter *gap* 16
+  "Pixels between a window's content and each edge of the output.")
+
+(defparameter *focus-ring-width* 4
+  "Width in pixels of the ring around the focused window.")
+
+(defparameter *focus-ring-color* "#7fc8ff"
+  "Colour of the ring around the focused window.")
+
+(defparameter *corner-radius* 12
+  "Corner radius in pixels of every window's content. The focus ring's
+outer radius is this plus *FOCUS-RING-WIDTH*.")
+
+(defparameter *background-color* "#00807F"
+  "Colour of the outputs' background and of the corner masks.")
+
 (defconstant +window-manager-version+ 7
   "The river_window_manager_v1 version this code is written against.")
 
 (defconstant +xkb-bindings-version+ 3
   "The river_xkb_bindings_v1 version this code is written against.")
+
+(defconstant +compositor-version+ 1
+  "The wl_compositor version this code is written against.")
+
+(defconstant +shm-version+ 1
+  "The wl_shm version this code is written against.")
 
 (defconstant +stop-timeout+ 5
   "Seconds to wait for river's finished event after the stop request.")
@@ -61,18 +94,54 @@ an error it signals with a backtrace and return NIL."
 
 ;;; State
 
+(defstruct shm-buffer
+  "A wl_buffer in its own memfd, mapped at SAP. BUSY from the commit that
+attaches it until river releases it."
+  proxy
+  fd
+  sap
+  size
+  width
+  height
+  (busy nil))
+
+(defstruct canvas
+  "A wl_surface that cygnus-wm paints from shm-buffers."
+  surface
+  ;; The buffer being painted and those river still holds.
+  (buffers '())
+  ;; The size of the last buffer painted.
+  (width 0)
+  (height 0)
+  ;; What was last painted, or NIL to paint again.
+  (painted nil))
+
+(defstruct (decoration (:include canvas))
+  "A window's river_decoration_v1 above it."
+  proxy)
+
+(defstruct (background (:include canvas))
+  "An output's river_shell_surface_v1, below all windows."
+  proxy
+  node)
+
 (defstruct output
   proxy
   (x 0)
   (y 0)
   (width 0)
   (height 0)
+  (background nil)
   (removed nil))
 
 (defstruct window
   proxy
   node
   (app-id nil)
+  ;; From the last dimensions event; 0 before the first.
+  (width 0)
+  (height 0)
+  (decoration nil)
   (managed nil)
   (placed nil)
   (closed nil))
@@ -88,6 +157,8 @@ an error it signals with a backtrace and return NIL."
   display-name
   window-manager
   xkb-bindings
+  compositor
+  shm
   (outputs '())
   ;; Oldest first.
   (windows '())
@@ -96,6 +167,10 @@ an error it signals with a backtrace and return NIL."
   (stop-requested nil)
   ;; Internal real time after which to stop waiting for the finished event.
   (stop-deadline nil)
+  ;; Set by REDECORATE in another thread; the event loop clears it.
+  (redecorate-requested nil)
+  ;; Whether the next render sequence repaints every canvas.
+  (repaint-all nil)
   (finished nil))
 
 (defvar *session* nil
@@ -146,6 +221,9 @@ $XDG_RUNTIME_DIR."
   (declare (ignore session))
   (case event
     (:app-id (setf (window-app-id window) (first arguments)))
+    (:dimensions (destructuring-bind (width height) arguments
+                   (setf (window-width window) width
+                         (window-height window) height)))
     (:closed (setf (window-closed window) t))))
 
 (defun handle-seat-event (session seat event &rest arguments)
@@ -211,6 +289,158 @@ every manage and render sequence, whatever MANAGE and RENDER do."
          (with-handler-errors ("river_window_manager_v1")
            (apply 'handle-window-manager-event session event arguments)))))))
 
+;;; Shared-memory buffers and canvases
+
+(defun memfd-create (name)
+  "Return a new close-on-exec memfd named NAME."
+  (let ((fd (sb-alien:alien-funcall
+             (sb-alien:extern-alien "memfd_create"
+                                    (function sb-alien:int sb-alien:c-string
+                                              sb-alien:unsigned-int))
+             name
+             1)))                       ; MFD_CLOEXEC
+    (when (minusp fd)
+      (sb-posix:syscall-error 'memfd-create))
+    fd))
+
+(defun make-shm-buffer* (session width height)
+  "Return a new WIDTH x HEIGHT ARGB8888 shm-buffer, zeroed, from SESSION's
+wl_shm. Its pool is destroyed at once; river keeps the memory while the
+buffer exists."
+  (let* ((size (* 4 width height))
+         (fd (memfd-create "cygnus-wm"))
+         (sap nil)
+         (buffer nil))
+    (unwind-protect
+         (progn
+           (sb-posix:ftruncate fd size)
+           (setf sap (sb-posix:mmap nil size (logior sb-posix:prot-read sb-posix:prot-write)
+                                    sb-posix:map-shared fd 0))
+           (let* ((pool (wl:wl-shm.create-pool (session-shm session) fd size))
+                  (proxy (wl:wl-shm-pool.create-buffer pool 0 width height (* 4 width)
+                                                       :argb8888)))
+             (wl:wl-shm-pool.destroy pool)
+             (setf buffer (make-shm-buffer :proxy proxy :fd fd :sap sap :size size
+                                           :width width :height height))))
+      (unless buffer
+        (when sap (sb-posix:munmap sap size))
+        (sb-posix:close fd)))
+    buffer))
+
+(defun free-shm-buffer-memory (buffer)
+  "Unmap BUFFER's memory and close its memfd."
+  (when (shm-buffer-sap buffer)
+    (sb-posix:munmap (shm-buffer-sap buffer) (shm-buffer-size buffer))
+    (sb-posix:close (shm-buffer-fd buffer))
+    (setf (shm-buffer-sap buffer) nil
+          (shm-buffer-fd buffer) nil)))
+
+(defun destroy-shm-buffer (buffer)
+  "Destroy BUFFER's wl_buffer and free its memory."
+  (wl:wl-buffer.destroy (shm-buffer-proxy buffer))
+  (free-shm-buffer-memory buffer))
+
+(defun handle-buffer-event (canvas buffer event &rest arguments)
+  (declare (ignore arguments))
+  (case event
+    (:release
+     (setf (shm-buffer-busy buffer) nil)
+     ;; Keep released buffers of the canvas's size for the next paint.
+     (unless (and (= (shm-buffer-width buffer) (canvas-width canvas))
+                  (= (shm-buffer-height buffer) (canvas-height canvas)))
+       (destroy-shm-buffer buffer)
+       (setf (canvas-buffers canvas) (remove buffer (canvas-buffers canvas)))))))
+
+(defun idle-canvas-buffer (session canvas width height)
+  "Return a WIDTH x HEIGHT buffer of CANVAS that river does not hold,
+making one if needed, after destroying the idle buffers of other sizes."
+  (setf (canvas-buffers canvas)
+        (remove-if (lambda (buffer)
+                     (when (and (not (shm-buffer-busy buffer))
+                                (or (/= (shm-buffer-width buffer) width)
+                                    (/= (shm-buffer-height buffer) height)))
+                       (destroy-shm-buffer buffer)
+                       t))
+                   (canvas-buffers canvas)))
+  (or (find-if (lambda (buffer)
+                 (and (not (shm-buffer-busy buffer))
+                      (= (shm-buffer-width buffer) width)
+                      (= (shm-buffer-height buffer) height)))
+               (canvas-buffers canvas))
+      (let ((buffer (make-shm-buffer* session width height)))
+        (add-hook (shm-buffer-proxy buffer) "wl_buffer" 'handle-buffer-event canvas buffer)
+        (push buffer (canvas-buffers canvas))
+        buffer)))
+
+(defun copy-pixels (pixels sap)
+  "Copy the pixel-vector PIXELS to the memory at SAP."
+  (declare (type pixel-vector pixels)
+           (type sb-sys:system-area-pointer sap)
+           (optimize speed))
+  (dotimes (i (length pixels))
+    (setf (sb-sys:sap-ref-32 sap (* 4 i)) (aref pixels i))))
+
+(defun fill-pixels (sap count pixel)
+  "Set COUNT pixels at SAP to PIXEL."
+  (declare (type sb-sys:system-area-pointer sap)
+           (type (integer 0 #.(floor most-positive-fixnum 4)) count)
+           (type pixel pixel)
+           (optimize speed))
+  (dotimes (i count)
+    (setf (sb-sys:sap-ref-32 sap (* 4 i)) pixel)))
+
+(defun paint-canvas (session canvas width height draw before-commit)
+  "Call DRAW with the system area pointer of an idle WIDTH x HEIGHT buffer
+of CANVAS, then BEFORE-COMMIT, which makes the role's rendering requests
+and ends with its sync_next_commit, then attach the buffer to CANVAS's
+surface, damage it and commit, in that order, so that river applies the
+new buffer with the next render_finish."
+  (let ((buffer (idle-canvas-buffer session canvas width height))
+        (surface (canvas-surface canvas)))
+    (funcall draw (shm-buffer-sap buffer))
+    (setf (canvas-width canvas) width
+          (canvas-height canvas) height)
+    (funcall before-commit)
+    (wl:wl-surface.attach surface (shm-buffer-proxy buffer) 0 0)
+    (wl:wl-surface.damage surface 0 0 width height)
+    (wl:wl-surface.commit surface)
+    (setf (shm-buffer-busy buffer) t)))
+
+(defun destroy-canvas-surface (canvas)
+  "Destroy CANVAS's surface, after its role object, and its buffers,
+including those river still holds."
+  (wl:wl-surface.destroy (canvas-surface canvas))
+  (mapc #'destroy-shm-buffer (canvas-buffers canvas))
+  (setf (canvas-buffers canvas) '()))
+
+(defun destroy-decoration (window)
+  "Destroy WINDOW's decoration, if any."
+  (let ((decoration (window-decoration window)))
+    (when decoration
+      (river:river-decoration-v1.destroy (decoration-proxy decoration))
+      (destroy-canvas-surface decoration)
+      (setf (window-decoration window) nil))))
+
+(defun destroy-background (output)
+  "Destroy OUTPUT's background, if any."
+  (let ((background (output-background output)))
+    (when background
+      (river:river-node-v1.destroy (background-node background))
+      (river:river-shell-surface-v1.destroy (background-proxy background))
+      (destroy-canvas-surface background)
+      (setf (output-background output) nil))))
+
+(defun free-session-memory (session)
+  "Free the memory of SESSION's buffers after the display is disconnected."
+  (flet ((free (canvas)
+           (when canvas
+             (mapc #'free-shm-buffer-memory (canvas-buffers canvas))
+             (setf (canvas-buffers canvas) '()))))
+    (dolist (window (session-windows session))
+      (free (window-decoration window)))
+    (dolist (output (session-outputs session))
+      (free (output-background output)))))
+
 ;;; Manage and render sequences
 
 (defun current-output (session)
@@ -224,11 +454,13 @@ every manage and render sequence, whatever MANAGE and RENDER do."
       (dolist (seat (session-seats session))
         (when (eq (seat-focused seat) window)
           (setf (seat-focused seat) nil)))
+      (destroy-decoration window)
       (river:river-node-v1.destroy (window-node window))
       (river:river-window-v1.destroy (window-proxy window))))
   (setf (session-windows session) (remove-if #'window-closed (session-windows session)))
   (dolist (output (session-outputs session))
     (when (output-removed output)
+      (destroy-background output)
       (river:river-output-v1.destroy (output-proxy output))))
   (setf (session-outputs session) (remove-if #'output-removed (session-outputs session)))
   (dolist (seat (session-seats session))
@@ -249,17 +481,19 @@ every manage and render sequence, whatever MANAGE and RENDER do."
     (setf (seat-terminal-binding seat) binding)))
 
 (defun manage (session)
-  "Handle manage_start: give new windows the output's size, focus the
-newest window and bind Alt-t on new seats."
+  "Handle manage_start: ask new windows to use server-side decorations
+and to fill the output minus *GAP* on each edge, focus the newest window
+and bind Alt-t on new seats."
   (forget-removed-objects session)
   (let ((output (current-output session)))
     (dolist (window (session-windows session))
       (unless (window-managed window)
         (log-message "managing a new window with app_id ~S" (window-app-id window))
+        (river:river-window-v1.use-ssd (window-proxy window))
         (river:river-window-v1.propose-dimensions
          (window-proxy window)
-         (if output (output-width output) 0)
-         (if output (output-height output) 0))
+         (if output (max 0 (- (output-width output) (* 2 *gap*))) 0)
+         (if output (max 0 (- (output-height output) (* 2 *gap*))) 0))
         (setf (window-managed window) t))))
   (let ((newest (car (last (session-windows session)))))
     (dolist (seat (session-seats session))
@@ -271,16 +505,105 @@ newest window and bind Alt-t on new seats."
             (river:river-seat-v1.clear-focus (seat-proxy seat)))
         (setf (seat-focused seat) newest)))))
 
+(defun window-focused-p (session window)
+  "Return true if a seat of SESSION focuses WINDOW."
+  (find window (session-seats session) :key #'seat-focused))
+
+(defun update-background (session output)
+  "Make OUTPUT's background if it has none and paint it, positioned on
+OUTPUT and below every window, unless it is painted already."
+  (let ((background (output-background output))
+        (x (output-x output))
+        (y (output-y output))
+        (width (output-width output))
+        (height (output-height output)))
+    (when (and (plusp width) (plusp height))
+      (unless background
+        (let* ((surface (wl:wl-compositor.create-surface (session-compositor session)))
+               (proxy (river:river-window-manager-v1.get-shell-surface
+                       (session-window-manager session) surface)))
+          (setf background (make-background :surface surface :proxy proxy
+                                            :node (river:river-shell-surface-v1.get-node proxy))
+                (output-background output) background)))
+      (let* ((pixel (opaque-pixel *background-color*))
+             (look (list x y width height pixel)))
+        (unless (equal look (background-painted background))
+          (let ((node (background-node background)))
+            (paint-canvas session background width height
+                          (lambda (sap) (fill-pixels sap (* width height) pixel))
+                          (lambda ()
+                            (river:river-node-v1.set-position node x y)
+                            (river:river-node-v1.place-bottom node)
+                            (river:river-shell-surface-v1.sync-next-commit
+                             (background-proxy background)))))
+          (setf (background-painted background) look)
+          (log-message "painted the background of the ~Dx~D output at ~D,~D"
+                       width height x y))))))
+
+(defun update-decoration (session window)
+  "Make WINDOW's decoration if it has none and paint it for WINDOW's
+dimensions and focus, unless it is painted already."
+  (let ((decoration (window-decoration window))
+        (ring-width *focus-ring-width*))
+    (unless decoration
+      (let ((surface (wl:wl-compositor.create-surface (session-compositor session))))
+        (setf decoration (make-decoration
+                          :surface surface
+                          :proxy (river:river-window-v1.get-decoration-above
+                                  (window-proxy window) surface))
+              (window-decoration window) decoration)))
+    (let* ((width (+ (window-width window) (* 2 ring-width)))
+           (height (+ (window-height window) (* 2 ring-width)))
+           (focused (and (window-focused-p session window) t))
+           (look (list width height focused ring-width *corner-radius*
+                       (opaque-pixel *focus-ring-color*)
+                       (opaque-pixel *background-color*))))
+      (unless (equal look (decoration-painted decoration))
+        (let ((pixels (decoration-pixels width height
+                                         :ring-width ring-width
+                                         :radius *corner-radius*
+                                         :ring-color *focus-ring-color*
+                                         :background-color *background-color*
+                                         :focused focused))
+              (proxy (decoration-proxy decoration))
+              (first-paint (zerop (decoration-width decoration))))
+          (paint-canvas session decoration width height
+                        (lambda (sap) (copy-pixels pixels sap))
+                        (lambda ()
+                          (river:river-decoration-v1.set-offset proxy (- ring-width) (- ring-width))
+                          (river:river-decoration-v1.sync-next-commit proxy)))
+          (when first-paint
+            (log-message "painted the first decoration of the window with app_id ~S"
+                         (window-app-id window))))
+        (setf (decoration-painted decoration) look)))))
+
 (defun render (session)
-  "Handle render_start: place new windows at the output's origin, on top."
+  "Handle render_start: paint the backgrounds, place new windows on top,
+*GAP* from the output's corner, and paint the decorations of windows whose
+dimensions, focus or look changed, or all of them after REDECORATE."
+  (when (session-repaint-all session)
+    (dolist (output (session-outputs session))
+      (when (output-background output)
+        (setf (background-painted (output-background output)) nil)))
+    (dolist (window (session-windows session))
+      (when (window-decoration window)
+        (setf (decoration-painted (window-decoration window)) nil)))
+    (setf (session-repaint-all session) nil))
+  (dolist (output (session-outputs session))
+    (unless (output-removed output)
+      (update-background session output)))
   (let ((output (current-output session)))
     (dolist (window (session-windows session))
       (when (and (window-managed window) (not (window-placed window)))
         (river:river-node-v1.set-position (window-node window)
-                                          (if output (output-x output) 0)
-                                          (if output (output-y output) 0))
+                                          (+ (if output (output-x output) 0) *gap*)
+                                          (+ (if output (output-y output) 0) *gap*))
         (river:river-node-v1.place-top (window-node window))
-        (setf (window-placed window) t)))))
+        (setf (window-placed window) t))))
+  (dolist (window (session-windows session))
+    (when (and (plusp (window-width window))
+               (not (window-closed window)))
+      (update-decoration session window))))
 
 ;;; Connection and event loop
 
@@ -291,8 +614,8 @@ accessor for it."
               'xyz.shunter.wayflan.wire::%fd))
 
 (defun bind-globals (session)
-  "Bind river_window_manager_v1 and river_xkb_bindings_v1 on SESSION's
-display and hook the window manager's events."
+  "Bind river_window_manager_v1, river_xkb_bindings_v1, wl_compositor and
+wl_shm on SESSION's display and hook the window manager's events."
   (let* ((display (session-display session))
          (registry (wl:wl-display.get-registry display))
          (globals '()))
@@ -310,7 +633,11 @@ display and hook the window manager's events."
                         (session-display-name session) interface))
                (wl:wl-registry.bind registry name (find-class class)
                                     (min version supported-version)))))
-      (setf (session-xkb-bindings session)
+      (setf (session-compositor session)
+            (bind "wl_compositor" 'wl:wl-compositor +compositor-version+)
+            (session-shm session)
+            (bind "wl_shm" 'wl:wl-shm +shm-version+)
+            (session-xkb-bindings session)
             (bind "river_xkb_bindings_v1" 'river:river-xkb-bindings-v1
                   +xkb-bindings-version+)
             (session-window-manager session)
@@ -328,6 +655,14 @@ display and hook the window manager's events."
           (+ (get-internal-real-time)
              (* +stop-timeout+ internal-time-units-per-second)))))
 
+(defun request-redecorate-if-asked (session)
+  "Ask river for a manage sequence once REDECORATE has asked for one, and
+make the render sequence after it repaint everything."
+  (when (and (not (session-stop-requested session))
+             (sb-ext:compare-and-swap (session-redecorate-requested session) t nil))
+    (setf (session-repaint-all session) t)
+    (river:river-window-manager-v1.manage-dirty (session-window-manager session))))
+
 (defun run-event-loop (session)
   "Dispatch SESSION's events until river finishes with the window manager
 or the connection is lost, then disconnect."
@@ -338,6 +673,7 @@ or the connection is lost, then disconnect."
                (request-stop-if-asked session)
                (when (session-finished session)
                  (return))
+               (request-redecorate-if-asked session)
                (when (and (session-stop-deadline session)
                           (> (get-internal-real-time) (session-stop-deadline session)))
                  (log-message "no finished event ~D s after stop; disconnecting" +stop-timeout+)
@@ -352,6 +688,7 @@ or the connection is lost, then disconnect."
            (wl:wl-error (condition)
              (log-message "Wayland error: ~A" condition)))
       (wl:wl-display-disconnect display)
+      (free-session-memory session)
       (log-message "disconnected from ~A" (session-display-name session)))))
 
 (defun running-p ()
@@ -394,6 +731,14 @@ loop to finish and disconnect. Return true if cygnus-wm was running."
         (log-message "the event loop thread did not finish; is it in the debugger?"))
       (setf *session* nil)
       t)))
+
+(defun redecorate ()
+  "Repaint every background and decoration with the current settings,
+such as *FOCUS-RING-COLOR*, through a manage and a render sequence.
+Return true if cygnus-wm is running."
+  (when (running-p)
+    (setf (session-redecorate-requested *session*) t)
+    t))
 
 (defun main ()
   "Manage windows on the display in $WAYLAND_DISPLAY until river finishes

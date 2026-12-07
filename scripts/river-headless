@@ -2,17 +2,19 @@
 # Smoke test for machines without a Wayland session or GPU: run river
 # headless with the pixman renderer and the window manager as its init
 # (scripts/nested-river --wm), press Alt-t with wtype and pass if the window
-# manager logs a new window with app_id "foot". Exit 1 on failure, after
-# printing river's log; river, the window manager and foot are killed
-# either way.
+# manager logs a new window with app_id "foot" and painting its decoration
+# and the background, a screenshot taken with grim shows the default
+# background and focus ring colours, and no protocol error was logged.
+# Exit 1 on failure, after printing river's log; river, the window manager
+# and foot are killed either way.
 #
-# Run it from the repository's dev shell, which provides river, sbcl, foot
-# and wtype.
+# Run it from the repository's dev shell, which provides river, sbcl, foot,
+# wtype and grim.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 
-for tool in river sbcl foot wtype; do
+for tool in river sbcl foot wtype grim; do
   if ! command -v "$tool" >/dev/null; then
     echo "$0: $tool is not in PATH; run this from the dev shell" >&2
     exit 1
@@ -77,4 +79,36 @@ WAYLAND_DISPLAY=$display wtype -M alt t -m alt ||
   fail "wtype failed"
 
 wait_for_log 'cygnus-wm: managing a new window with app_id "foot"' 30
-echo "river-headless: PASS: Alt-t started foot and cygnus-wm managed its window"
+wait_for_log 'cygnus-wm: painted the first decoration of the window with app_id "foot"' 30
+wait_for_log 'cygnus-wm: painted the background of the ' 5
+
+# Print the red, green and blue of the screen's pixel at $1,$2.
+screen_pixel() {
+  WAYLAND_DISPLAY=$display grim -g "$1,$2 1x1" -t ppm - | tail -c 3 | od -An -tu1 | xargs
+}
+
+# Fail unless the pixel at $1,$2 is $3 ("red green blue"), what $4 should be.
+check_pixel() {
+  local pixel
+  pixel=$(screen_pixel "$1" "$2") || fail "grim failed"
+  [[ $pixel == "$3" ]] || fail "the pixel at $1,$2 is ($pixel), not $4 ($3)"
+}
+
+# The default look: *gap* 16, *focus-ring-width* 4, #7fc8ff and #00807F.
+# The focused foot fills the output minus the gaps, so its ring runs
+# 12 to 16 pixels from the left edge.
+sleep 0.5
+height=$(sed -n 's/^cygnus-wm: painted the background of the [0-9]*x\([0-9]*\) output.*/\1/p' "$log" | head -n 1)
+[[ -n $height ]] || fail "the window manager logged no output height"
+check_pixel 2 2 "0 128 127" "the background"
+check_pixel 13 $((height / 2)) "127 200 255" "the focus ring"
+
+# river logs a protocol error as an error in client communication and
+# disconnects the client; the window manager logs the error it received.
+for error in "error in client communication" "cygnus-wm: Wayland error" \
+  "cygnus-wm: error in the" "river closed the connection"; do
+  if grep -qF -- "$error" "$log"; then
+    fail "the log has '$error'"
+  fi
+done
+echo "river-headless: PASS: Alt-t started foot, cygnus-wm managed and decorated its window and painted the background"

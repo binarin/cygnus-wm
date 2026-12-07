@@ -19,7 +19,7 @@ gitignored `.envrc.local`. `nix flake check` uses the `wayflan-src` flake
 input instead.
 
 The dev shell also provides river built from upstream main (the
-`river-src` flake input), `foot` and `wtype`, and sets
+`river-src` flake input), `foot`, `wtype` and `grim`, and sets
 `CYGNUS_WM_RIVER_PROTOCOLS` to river's protocol XML directory, from which
 cygnus-wm generates its protocol bindings at compile time. After bumping
 `river-src`, recompile with `(asdf:load-system "cygnus-wm" :force t)`.
@@ -63,8 +63,8 @@ Sly REPL:
 ```
 
 The event loop runs in a background thread and logs to the REPL. Alt-t in
-the nested river opens `foot`; each new window fills the output and gets
-the keyboard focus. Redefined functions, such as `cygnus-wm::manage`, take
+the nested river opens `foot`; each new window fills the output, less a
+gap on every edge, and gets the keyboard focus. Redefined functions, such as `cygnus-wm::manage`, take
 effect on the next event. An error in an event handler is logged with a
 backtrace; set `cygnus-wm:*debug-on-error*` to `t` to get the debugger in
 the event loop thread instead (its `skip-handler` restart continues).
@@ -74,13 +74,44 @@ the event loop thread instead (its `skip-handler` restart continues).
 (cygnus-wm:start)   ; binds again and takes over the existing windows
 ```
 
+### The look
+
+The output is painted in a background colour, through a river shell
+surface placed below all windows. Every window gets rounded corners, and
+the focused one a focus ring, drawn by a river decoration surface above
+the window. river can only clip windows to rectangles, so the rounded
+corners are masks painted in the background colour: this looks right
+only over a plain background and with windows that do not overlap.
+
+The settings are special variables; colours are strings `"#rrggbb"` or
+lists `(red green blue)` of integers from 0 to 255:
+
+| Variable                       | Default     |
+|--------------------------------|-------------|
+| `cygnus-wm:*gap*`              | `16`        |
+| `cygnus-wm:*focus-ring-width*` | `4`         |
+| `cygnus-wm:*focus-ring-color*` | `"#7fc8ff"` |
+| `cygnus-wm:*corner-radius*`    | `12`        |
+| `cygnus-wm:*background-color*` | `"#00807F"` |
+
+After changing one at the REPL, repaint:
+
+```lisp
+(setf cygnus-wm:*focus-ring-color* "#ff8000")
+(cygnus-wm:redecorate)
+```
+
+`*gap*` applies to windows opened afterwards.
+
 `scripts/nested-river --wm` runs the window manager as river's init
 instead, through `(cygnus-wm:main)`, which connects to `WAYLAND_DISPLAY`.
 
 Without a Wayland session or GPU, `scripts/river-headless` is a smoke
 test: it runs river headless with the pixman renderer and the window
 manager as init, presses Alt-t with `wtype`, and passes if a `foot`
-window was managed.
+window was managed and decorated, the background was painted, `grim`
+screenshots show the default background and focus ring colours, and no
+protocol error was logged.
 
 ## License
 

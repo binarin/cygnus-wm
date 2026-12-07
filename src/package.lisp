@@ -13,4 +13,10 @@ wayflan-client to resolve them to the core protocol."))
            #:start
            #:stop
            #:main
-           #:*debug-on-error*))
+           #:redecorate
+           #:*debug-on-error*
+           #:*gap*
+           #:*focus-ring-width*
+           #:*focus-ring-color*
+           #:*corner-radius*
+           #:*background-color*))

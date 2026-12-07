@@ -2,7 +2,7 @@
   :description "A window manager for the river compositor."
   :author "Alexey Lebedeff"
   :license "MIT"
-  :depends-on ("wayflan-client")
+  :depends-on ("wayflan-client" (:require "sb-posix"))
   :serial t
   :pathname "src/"
   :components ((:file "package")

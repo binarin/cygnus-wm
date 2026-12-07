@@ -43,6 +43,8 @@
           river
           pkgs.foot
           pkgs.wtype
+          # Screenshots through river's wlr-screencopy, for scripts/river-headless.
+          pkgs.grim
         ];
         CYGNUS_WM_RIVER_PROTOCOLS = riverProtocols;
         # The sbcl wrapper prepends the Nix-provided systems to
