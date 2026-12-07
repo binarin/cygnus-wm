@@ -8,6 +8,7 @@
   :components ((:file "package")
                (:file "protocols")
                (:file "main")
+               (:file "rasterizer")
                (:file "wm"))
   :in-order-to ((test-op (test-op "cygnus-wm/tests"))))
 
