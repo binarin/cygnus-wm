@@ -82,11 +82,11 @@
     "wayflan-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796255403,
-        "narHash": "sha256-gK/0/gjGzeHKeiTNm9T4mcaUIVrJu4maPCpK91q0lOk=",
+        "lastModified": 1796742255,
+        "narHash": "sha256-Mx97BjUcqrtbJJKLer9H9+yYEn6XNvNO/EIW5BRRQws=",
         "ref": "master",
-        "rev": "3ce7388473e4809432f3ae5b30e05f5caa1d50ea",
-        "revCount": 96,
+        "rev": "1b234c6825288dc00b471da7d745127e2189f2b1",
+        "revCount": 98,
         "type": "git",
         "url": "https://forgejo.lynx-lizard.ts.net/binarin/wayflan"
       },
