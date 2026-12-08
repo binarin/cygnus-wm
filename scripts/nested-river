@@ -60,4 +60,11 @@ if [[ ! $CYGNUS_WM_SLYNK_PORT =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
+if [[ ! -f $CYGNUS_WM_SLY_DIR/slynk/slynk.asd ]]; then
+  echo "$0: no $CYGNUS_WM_SLY_DIR/slynk/slynk.asd; ~/.local/share/sly comes from the" \
+    "Emacs config in swan-lake-common, or set CYGNUS_WM_SLY_DIR to the package dir of" \
+    "your Emacs's Sly" >&2
+  exit 1
+fi
+
 exec river -c "exec sbcl --noinform --load $(printf %q "$here/nested-river.lisp")"
