@@ -1,6 +1,7 @@
 # The Lisp toolchain. Lisp dependencies come only from Nix, through
 # sbcl.withPackages; there is no Quicklisp. Slynk is left out on purpose:
-# Emacs's Sly loads its own matching slynk.
+# scripts/nested-river loads the slynk of Emacs's own Sly
+# (~/.local/share/sly), which matches the contribs Emacs makes it load.
 #
 # wayflan itself is not taken from nixpkgs (that one predates the
 # empty-string fix river needs): the dev shell loads a local checkout and

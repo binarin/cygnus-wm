@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # Run river (main, from the dev shell) nested in the current Wayland session.
 #
-# Without --wm, river's init writes the nested WAYLAND_DISPLAY to
-# $XDG_RUNTIME_DIR/cygnus-wm/display, where (cygnus-wm:start) reads it; start
-# the window manager from the REPL. The file is removed when river exits.
+# Without --wm, river's init is an SBCL (scripts/nested-river.lisp) that
+# starts a slynk server on 127.0.0.1, port $CYGNUS_WM_SLYNK_PORT (default
+# 4008), then loads cygnus-wm and starts the window manager on the nested
+# river. Connect to it from Emacs with M-x cygnus-wm-connect. If the window
+# manager fails to load or start, SBCL and slynk keep running, to fix it from
+# the REPL. slynk comes from the Sly package dir in $CYGNUS_WM_SLY_DIR,
+# default ~/.local/share/sly, which the Emacs config in swan-lake-common links
+# to its Sly; there is no other slynk. SBCL ends when river exits.
 #
-# With --wm, river's init runs the window manager instead:
+# With --wm, river's init runs the window manager alone, without slynk:
 # sbcl ... --eval '(cygnus-wm:main)'.
+#
+# The WLR_* variables pass through to river, e.g. WLR_BACKENDS=headless
+# WLR_RENDERER=pixman without a Wayland session.
 #
 # Run it from the repository's dev shell (direnv or `nix develop`), which
 # provides river and sbcl and points ASDF at this checkout.
 set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
   echo "usage: $0 [--wm]"
@@ -43,7 +53,11 @@ if [[ -n $wm ]]; then
 --eval '(cygnus-wm:main)'"
 fi
 
-display_file=$XDG_RUNTIME_DIR/cygnus-wm/display
-trap 'rm -f "$display_file"' EXIT
-river -c 'mkdir -p "$XDG_RUNTIME_DIR/cygnus-wm" &&
-printf "%s\n" "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/cygnus-wm/display"'
+export CYGNUS_WM_SLY_DIR=${CYGNUS_WM_SLY_DIR:-$HOME/.local/share/sly}
+export CYGNUS_WM_SLYNK_PORT=${CYGNUS_WM_SLYNK_PORT:-4008}
+if [[ ! $CYGNUS_WM_SLYNK_PORT =~ ^[0-9]+$ ]]; then
+  echo "$0: CYGNUS_WM_SLYNK_PORT is not a port number: $CYGNUS_WM_SLYNK_PORT" >&2
+  exit 2
+fi
+
+exec river -c "exec sbcl --noinform --load $(printf %q "$here/nested-river.lisp")"

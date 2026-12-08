@@ -58,8 +58,8 @@ wait_for_log() {
   done
 }
 
-# A private runtime directory keeps river's socket and the display file away
-# from any real session.
+# A private runtime directory keeps river's socket away from any real
+# session.
 export XDG_RUNTIME_DIR=$work/runtime
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY

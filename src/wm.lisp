@@ -176,27 +176,6 @@ attaches it until river releases it."
 (defvar *session* nil
   "The session START made, or NIL.")
 
-;;; Display file
-
-(defun display-file-pathname
-    (&optional (runtime-directory (uiop:getenv-absolute-directory "XDG_RUNTIME_DIR")))
-  "Return the file scripts/nested-river writes the nested river's
-WAYLAND_DISPLAY to: cygnus-wm/display in RUNTIME-DIRECTORY, by default
-$XDG_RUNTIME_DIR."
-  (unless runtime-directory
-    (error "XDG_RUNTIME_DIR is not set to an absolute directory."))
-  (uiop:subpathname runtime-directory "cygnus-wm/display"))
-
-(defun read-display-file (&optional (pathname (display-file-pathname)))
-  "Return the Wayland display name in PATHNAME's first line."
-  (let ((name (and (probe-file pathname)
-                   (string-trim '(#\Space #\Tab #\Newline #\Return)
-                                (or (first (uiop:read-file-lines pathname)) "")))))
-    (when (zerop (length name))
-      (error "No Wayland display name in ~A; run scripts/nested-river first."
-             (uiop:native-namestring pathname)))
-    name))
-
 ;;; Event handlers
 
 (defun spawn-terminal (session)
@@ -695,16 +674,18 @@ or the connection is lost, then disconnect."
   "Return true while START's event loop runs."
   (and *session* (sb-thread:thread-alive-p (session-thread *session*))))
 
-(defun start (&key display)
-  "Connect to river's Wayland DISPLAY, by default the name in the file
-scripts/nested-river writes, bind the window manager globals and run the
-event loop in a background thread. Return the display name."
+(defun start (&key (display (uiop:getenv "WAYLAND_DISPLAY")))
+  "Connect to river's Wayland DISPLAY, by default $WAYLAND_DISPLAY (in
+the SBCL that scripts/nested-river runs, the nested river's), bind the
+window manager globals and run the event loop in a background thread.
+Return the display name."
   (when (running-p)
     (error "cygnus-wm is already running on ~A; call (cygnus-wm:stop) first."
            (session-display-name *session*)))
-  (let* ((display-name (or display (read-display-file)))
-         (session (make-session :display-name display-name
-                                :display (wl:wl-display-connect display-name)))
+  (unless (and display (plusp (length display)))
+    (error "No Wayland display: WAYLAND_DISPLAY is not set; pass :display."))
+  (let* ((session (make-session :display-name display
+                                :display (wl:wl-display-connect display)))
          (output *standard-output*))
     (handler-bind ((error (lambda (condition)
                             (declare (ignore condition))
@@ -716,8 +697,8 @@ event loop in a background thread. Return the display name."
                                      (run-event-loop session)))
                                  :name "cygnus-wm event loop")
           *session* session)
-    (log-message "managing windows on ~A" display-name)
-    display-name))
+    (log-message "managing windows on ~A" display)
+    display))
 
 (defun stop ()
   "Ask river to stop sending window management events, wait for the event
@@ -744,8 +725,5 @@ Return true if cygnus-wm is running."
   "Manage windows on the display in $WAYLAND_DISPLAY until river finishes
 with the window manager or the connection is lost. For use as river's
 init or from a shell."
-  (let ((display (uiop:getenv "WAYLAND_DISPLAY")))
-    (unless (and display (plusp (length display)))
-      (error "WAYLAND_DISPLAY is not set."))
-    (start :display display)
-    (sb-thread:join-thread (session-thread *session*) :default nil)))
+  (start)
+  (sb-thread:join-thread (session-thread *session*) :default nil))

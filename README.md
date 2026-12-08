@@ -26,12 +26,12 @@ cygnus-wm generates its protocol bindings at compile time. After bumping
 
 1. Run `direnv allow` once in the repository root. With direnv.el, Emacs
    buffers in the project then get the dev shell's environment.
-2. From a buffer in the project, run `M-x sly`. It starts the project's
-   `sbcl`; Sly loads its own slynk.
+2. Run the window manager in a nested river with `scripts/nested-river`
+   (below), and connect to its SBCL from Emacs with
+   `M-x cygnus-wm-connect`.
 3. At the REPL:
 
    ```lisp
-   (asdf:load-system "cygnus-wm")
    (cygnus-wm:greeting)
    (asdf:test-system "cygnus-wm")
    ```
@@ -53,16 +53,31 @@ From a terminal in the project's dev shell, inside your Wayland session:
 scripts/nested-river
 ```
 
-This opens river in a window. Its init writes the nested
-`WAYLAND_DISPLAY` to `$XDG_RUNTIME_DIR/cygnus-wm/display`. Then, at the
-Sly REPL:
+This opens river in a window. River's init is an SBCL
+(`scripts/nested-river.lisp`) that starts a slynk server on 127.0.0.1,
+port `CYGNUS_WM_SLYNK_PORT` (default 4008), then loads cygnus-wm and
+starts the window manager on the nested river. SBCL runs as long as
+river; closing river ends it. Connect from Emacs:
 
-```lisp
-(asdf:load-system "cygnus-wm")
-(cygnus-wm:start)   ; reads the display file; or (cygnus-wm:start :display "wayland-1")
+```
+M-x cygnus-wm-connect
 ```
 
-The event loop runs in a background thread and logs to the REPL. Alt-t in
+`cygnus-wm-connect` and `~/.local/share/sly` come from the Emacs config in
+swan-lake-common, which has to be deployed. slynk is loaded from
+`$CYGNUS_WM_SLY_DIR/slynk`, by default `~/.local/share/sly/slynk`: the
+package dir of the Sly that Emacs is built with, so that the slynk core
+matches the contribs Emacs makes it load. Without that directory, SBCL
+stops with a message saying so; there is no other slynk.
+
+If loading or starting the window manager fails, the error is logged in
+the terminal, and SBCL and slynk keep running: connect, fix it and run
+`(cygnus-wm:start)`, which connects to the nested river's
+`WAYLAND_DISPLAY`; `(cygnus-wm:start :display "wayland-1")` names
+another.
+
+The event loop runs in a background thread and logs to the terminal, or
+to the REPL when started from there. Alt-t in
 the nested river opens `foot`; each new window fills the output, less a
 gap on every edge, and gets the keyboard focus. Redefined functions, such as `cygnus-wm::manage`, take
 effect on the next event. An error in an event handler is logged with a
@@ -104,7 +119,8 @@ After changing one at the REPL, repaint:
 `*gap*` applies to windows opened afterwards.
 
 `scripts/nested-river --wm` runs the window manager as river's init
-instead, through `(cygnus-wm:main)`, which connects to `WAYLAND_DISPLAY`.
+instead, without slynk, through `(cygnus-wm:main)`, which connects to
+`WAYLAND_DISPLAY`.
 
 Without a Wayland session or GPU, `scripts/river-headless` is a smoke
 test: it runs river headless with the pixman renderer and the window
