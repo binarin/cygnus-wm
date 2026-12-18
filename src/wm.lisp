@@ -1,9 +1,9 @@
 (in-package #:cygnus-wm)
 
-;;; A minimal window manager speaking river-window-management-v1: each new
-;;; window fills the output minus *GAP* on every edge, is placed on top of
-;;; the others, and the newest window has keyboard focus. Alt-t starts a
-;;; terminal.
+;;; A minimal window manager speaking river-window-management-v1: each
+;;; window fills the output minus *GAP* on every edge, a new one is placed
+;;; on top of the others, and the newest window has keyboard focus. Alt-t
+;;; starts a terminal.
 ;;;
 ;;; The look: a river shell surface below all windows paints each output
 ;;; in *BACKGROUND-COLOR*, and a decoration above each window paints its
@@ -143,7 +143,10 @@ attaches it until river releases it."
   (height 0)
   (decoration nil)
   (managed nil)
-  (placed nil)
+  ;; The last proposed (width height), and the last (x y) the node was
+  ;; set to; NIL before the first.
+  (proposed nil)
+  (position nil)
   (closed nil))
 
 (defstruct seat
@@ -459,21 +462,38 @@ including those river still holds."
     (log-message "Alt-t starts ~{~A~^ ~}" *terminal-command*)
     (setf (seat-terminal-binding seat) binding)))
 
+(defun window-target-dimensions (output)
+  "Return the (width height) a window should have on OUTPUT, or on no
+output if it is NIL."
+  (if output
+      (list (max 0 (- (output-width output) (* 2 *gap*)))
+            (max 0 (- (output-height output) (* 2 *gap*))))
+      (list 0 0)))
+
+(defun window-target-position (output)
+  "Return the (x y) of a window's content on OUTPUT, or on no output if it
+is NIL."
+  (list (+ (if output (output-x output) 0) *gap*)
+        (+ (if output (output-y output) 0) *gap*)))
+
 (defun manage (session)
-  "Handle manage_start: ask new windows to use server-side decorations
-and to fill the output minus *GAP* on each edge, focus the newest window
-and bind Alt-t on new seats."
+  "Handle manage_start: ask new windows to use server-side decorations,
+ask every window whose target dimensions changed since the last proposal,
+such as after a change of *GAP* or of the output, to fill the output minus
+*GAP* on each edge, focus the newest window and bind Alt-t on new seats."
   (forget-removed-objects session)
-  (let ((output (current-output session)))
+  (let* ((output (current-output session))
+         (dimensions (window-target-dimensions output)))
     (dolist (window (session-windows session))
       (unless (window-managed window)
         (log-message "managing a new window with app_id ~S" (window-app-id window))
         (river:river-window-v1.use-ssd (window-proxy window))
-        (river:river-window-v1.propose-dimensions
-         (window-proxy window)
-         (if output (max 0 (- (output-width output) (* 2 *gap*))) 0)
-         (if output (max 0 (- (output-height output) (* 2 *gap*))) 0))
-        (setf (window-managed window) t))))
+        (setf (window-managed window) t))
+      ;; Only on a change: a client may choose other dimensions than
+      ;; proposed, and proposing the same again would fight it.
+      (unless (equal dimensions (window-proposed window))
+        (apply #'river:river-window-v1.propose-dimensions (window-proxy window) dimensions)
+        (setf (window-proposed window) dimensions))))
   (let ((newest (car (last (session-windows session)))))
     (dolist (seat (session-seats session))
       (unless (seat-terminal-binding seat)
@@ -557,9 +577,10 @@ dimensions and focus, unless it is painted already."
         (setf (decoration-painted decoration) look)))))
 
 (defun render (session)
-  "Handle render_start: paint the backgrounds, place new windows on top,
-*GAP* from the output's corner, and paint the decorations of windows whose
-dimensions, focus or look changed, or all of them after REDECORATE."
+  "Handle render_start: paint the backgrounds, move windows *GAP* from the
+output's corner where they are not yet, placing new ones on top, and paint
+the decorations of windows whose dimensions, focus or look changed, or all
+of them after REDECORATE."
   (when (session-repaint-all session)
     (dolist (output (session-outputs session))
       (when (output-background output)
@@ -571,14 +592,14 @@ dimensions, focus or look changed, or all of them after REDECORATE."
   (dolist (output (session-outputs session))
     (unless (output-removed output)
       (update-background session output)))
-  (let ((output (current-output session)))
+  (let ((position (window-target-position (current-output session))))
     (dolist (window (session-windows session))
-      (when (and (window-managed window) (not (window-placed window)))
-        (river:river-node-v1.set-position (window-node window)
-                                          (+ (if output (output-x output) 0) *gap*)
-                                          (+ (if output (output-y output) 0) *gap*))
-        (river:river-node-v1.place-top (window-node window))
-        (setf (window-placed window) t))))
+      (when (and (window-managed window)
+                 (not (equal position (window-position window))))
+        (apply #'river:river-node-v1.set-position (window-node window) position)
+        (unless (window-position window)
+          (river:river-node-v1.place-top (window-node window)))
+        (setf (window-position window) position))))
   (dolist (window (session-windows session))
     (when (and (plusp (window-width window))
                (not (window-closed window)))
@@ -714,8 +735,9 @@ loop to finish and disconnect. Return true if cygnus-wm was running."
       t)))
 
 (defun redecorate ()
-  "Repaint every background and decoration with the current settings,
-such as *FOCUS-RING-COLOR*, through a manage and a render sequence.
+  "Apply the current settings, such as *FOCUS-RING-COLOR* and *GAP*, to
+every window and background through a manage and a render sequence: resize
+and move the windows if *GAP* changed, and repaint everything.
 Return true if cygnus-wm is running."
   (when (running-p)
     (setf (session-redecorate-requested *session*) t)

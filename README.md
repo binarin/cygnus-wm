@@ -78,7 +78,7 @@ another.
 
 The event loop runs in a background thread and logs to the terminal, or
 to the REPL when started from there. Alt-t in
-the nested river opens `foot`; each new window fills the output, less a
+the nested river opens `foot`; each window fills the output, less a
 gap on every edge, and gets the keyboard focus. Redefined functions, such as `cygnus-wm::manage`, take
 effect on the next event. An error in an event handler is logged with a
 backtrace; set `cygnus-wm:*debug-on-error*` to `t` to get the debugger in
@@ -116,7 +116,7 @@ After changing one at the REPL, repaint:
 (cygnus-wm:redecorate)
 ```
 
-`*gap*` applies to windows opened afterwards.
+A change of `*gap*` resizes and moves the existing windows too.
 
 `scripts/nested-river --wm` runs the window manager as river's init
 instead, without slynk, through `(cygnus-wm:main)`, which connects to
@@ -126,8 +126,9 @@ Without a Wayland session or GPU, `scripts/river-headless` is a smoke
 test: it runs river headless with the pixman renderer and the window
 manager as init, presses Alt-t with `wtype`, and passes if a `foot`
 window was managed and decorated, the background was painted, `grim`
-screenshots show the default background and focus ring colours, and no
-protocol error was logged.
+screenshots show the default background and focus ring colours and,
+after a change of `*gap*` and `(cygnus-wm:redecorate)`, the ring at the
+new gap, and no protocol error was logged.
 
 ## License
 
