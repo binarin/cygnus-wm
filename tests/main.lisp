@@ -16,6 +16,18 @@
 (test start-needs-a-display
   (signals error (cygnus-wm:start :display "")))
 
+(test window-target-geometry-follows-gap
+  (let ((output (cygnus-wm::make-output :x 100 :y 50 :width 800 :height 600)))
+    (let ((cygnus-wm:*gap* 16))
+      (is (equal '(768 568) (cygnus-wm::window-target-dimensions output)))
+      (is (equal '(116 66) (cygnus-wm::window-target-position output))))
+    (let ((cygnus-wm:*gap* 40))
+      (is (equal '(720 520) (cygnus-wm::window-target-dimensions output)))
+      (is (equal '(140 90) (cygnus-wm::window-target-position output))))
+    (let ((cygnus-wm:*gap* 500))
+      (is (equal '(0 0) (cygnus-wm::window-target-dimensions output))))
+    (is (equal '(0 0) (cygnus-wm::window-target-dimensions nil)))))
+
 (test handler-errors-are-logged
   (let* ((cygnus-wm:*debug-on-error* nil)
          (log (with-output-to-string (*standard-output*)

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Smoke test for machines without a Wayland session or GPU: run river
-# headless with the pixman renderer and the window manager as its init
-# (scripts/nested-river --wm), press Alt-t with wtype and pass if the window
-# manager logs a new window with app_id "foot" and painting its decoration
-# and the background, a screenshot taken with grim shows the default
-# background and focus ring colours, and no protocol error was logged.
+# headless with the pixman renderer and the window manager as its init,
+# press Alt-t with wtype and pass if the window manager logs a new window
+# with app_id "foot" and painting its decoration and the background, a
+# screenshot taken with grim shows the default background and focus ring
+# colours, after a change of *gap* and (cygnus-wm:redecorate) the ring
+# shows at the new gap and the background where it was, and no protocol
+# error was logged.
 # Exit 1 on failure, after printing river's log; river, the window manager
 # and foot are killed either way.
 #
@@ -65,7 +67,15 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
 
-setsid "$here/nested-river" --wm >"$log" 2>&1 </dev/null &
+# The init is an SBCL REPL reading forms from a FIFO, so that the test can
+# change settings in the running window manager. Opening it read-write
+# neither blocks nor lets the REPL see an end of file while the test runs.
+repl=$work/repl
+mkfifo "$repl"
+exec 3<>"$repl"
+setsid river -c "exec sbcl --noinform --disable-debugger \
+--eval '(require :asdf)' --eval '(asdf:load-system \"cygnus-wm\")' \
+--eval '(cygnus-wm:start)' <$(printf %q "$repl")" >"$log" 2>&1 </dev/null &
 river_pid=$!
 
 # Loading cygnus-wm may compile it first.
@@ -103,6 +113,18 @@ height=$(sed -n 's/^cygnus-wm: painted the background of the [0-9]*x\([0-9]*\) o
 check_pixel 2 2 "0 128 127" "the background"
 check_pixel 13 $((height / 2)) "127 200 255" "the focus ring"
 
+# With *gap* 40, the window shrinks and moves: its ring runs 36 to 40
+# pixels from the left edge, and the background shows where the ring was.
+echo '(progn (setf cygnus-wm:*gap* 40) (cygnus-wm:redecorate))' >&3
+# foot resizes in its own time; wait for the ring at its new place.
+deadline=$((SECONDS + 10))
+until [[ $(screen_pixel 37 $((height / 2))) == "127 200 255" ]]; do
+  ((SECONDS < deadline)) || break
+  sleep 0.2
+done
+check_pixel 13 $((height / 2)) "0 128 127" "the background after *gap* 40"
+check_pixel 37 $((height / 2)) "127 200 255" "the focus ring after *gap* 40"
+
 # river logs a protocol error as an error in client communication and
 # disconnects the client; the window manager logs the error it received.
 for error in "error in client communication" "cygnus-wm: Wayland error" \
@@ -111,4 +133,4 @@ for error in "error in client communication" "cygnus-wm: Wayland error" \
     fail "the log has '$error'"
   fi
 done
-echo "river-headless: PASS: Alt-t started foot, cygnus-wm managed and decorated its window and painted the background"
+echo "river-headless: PASS: Alt-t started foot, cygnus-wm managed and decorated its window and painted the background, and moved the window to a new *gap*"
